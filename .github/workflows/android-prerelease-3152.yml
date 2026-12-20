@@ -1,0 +1,108 @@
+name: Publish the verified Android 3.15.2 test package
+on:
+  push:
+    branches: ['delivery/3.15.2-rc.1']
+    paths: ['.github/workflows/android-prerelease-3152.yml']
+permissions:
+  contents: write
+concurrency: release-3152-rc-1
+jobs:
+  prerelease:
+    if: github.repository == 'thisisalt876-stack/GGFS-Phone-Updates' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: 'v3.15.2-rc.1'
+      TARGET: 'c6fd515813fe5388f428d08231bda95246ca9c1b'
+      SHA: '3928dc56e0b55ca4144a1dccb2f0981a566d2f72e8bb8e5a84e9700eb32a205f'
+      BYTES: '83868550'
+    steps:
+      - name: Check the public destination and refuse any existing tag or release
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)" = public
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$TARGET"
+          gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name' > releases.txt
+          gh api "repos/$GITHUB_REPOSITORY/tags" --paginate --jq '.[].name' > tags.txt
+          if grep -Fxq "$TAG" releases.txt tags.txt; then echo "Tag or release exists"; exit 1; fi
+      - name: Assemble the signed APK and check its SHA-256, size, signature and version
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64, hashlib, json, os, subprocess
+          repo = os.environ["GITHUB_REPOSITORY"]
+          ids = """
+          b850676933b22f390b438558326ea79f38b7fadd
+          b4c61ac298c0436b0f721190c8ba108e5579922e
+          2bbb4e418f847df5dec2eccb474a79d674e34b00
+          a52b4bee8973a1f9e4aa7474e522a98012e9e357
+          9d48f9742a9ec4bf7f88d8dbf12d5381e86aabba
+          e9d971dc38d5beab08ecc3e32674e07370ecc8b7
+          d872ba8015343548eb30e1ffa23faa033c627b86
+          14fd74f6a8bd3fd18c161c386c589e151f9da93a
+          f51b56ac0690c57bde35f723cd377dd17566f570
+          67b2b16b39753c7711ca6425bb73998568807151
+          e76cf2d0d76de5e20c2d3c822bae7ca07db4aa3f
+          070e98e160a2744a92c799f2f6c1dfe8803b3ead
+          e021bf2b662d5fe71d46c0d79e06a02c5e9b2542
+          40f3ecc0373bf82c30d4d412698dfdafefae7224
+          0dba896f81746821e516cadac6da0ee3cc1a4cda
+          4766138d53288198c747dd53d4af42f5f3bb52ed
+          e1e9b4f69f4ee52cf306d9fcc4579ab67666b82e
+          0fbe8e19b5b444bd995cf38b6b84126daf7d17b0
+          aac75032775d63052b05c1443c1b7e40538d605f
+          6b65bea3b2d1f0859842f193764aa121615f9630
+          3dde3600bf69f5ca27b531134e9ef233f26be971
+          782de28b9bfa561668c5de05ec46a6df8daf8d4c
+          bf77265b74d15d3c17fffb205916bf50e30cbebf
+          d61b3861962c87f6fc3d1fcd9af5cdc4a352ef34
+          3ba89038be366342b9295ad560374c44ac1df882
+          ac8d5da2694cbc3a1ebf6ce73dadf8511684ed9a
+          b8daa1828ec6e94fff393c81fde3e9a94396dba0
+          6578c7da587e641177419eac46ae0039bf4cd747
+          f874c176901b16b87f9168b8098b6b2b67e7b155
+          9d9bcdb991b24166ccb578f87096370a28133f07
+          6d945cc06f18043aa0e5f2f5e2c2a857faafc665
+          2578e892962cdee1c032d9b5b9bf460ccd1e69fc
+          07bda6f769505ae4ae42122ea6023c77c7e83f8e
+          0d407588df4b08f431d29eebc9182dd2e66cb181
+          46773ebc254811887c7678d69a52e0007bdedbf7
+          9d702cefa4e1ae154ef4321de60beb1cbf50bb56
+          """.split()
+          with open("GGFreakingSpotify.apk", "xb") as out:
+              for oid in ids:
+                  obj = json.loads(subprocess.check_output(["gh","api",f"repos/{repo}/git/blobs/{oid}"]))
+                  block = base64.b64decode(obj["content"])
+                  assert obj["sha"]==oid and obj["encoding"]=="base64"
+                  assert hashlib.sha1(b"blob %d\0" % len(block) + block).hexdigest()==oid
+                  out.write(block)
+          PY
+          test "$(stat -c %s GGFreakingSpotify.apk)" = "$BYTES"
+          echo "$SHA  GGFreakingSpotify.apk" | tee GGFreakingSpotify.apk.sha256 | sha256sum --check -
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
+          "${bt}apksigner" verify --verbose --print-certs GGFreakingSpotify.apk > signature.txt
+          grep -Fx 'Number of signers: 1' signature.txt
+          grep -Fx 'Verified using v2 scheme (APK Signature Scheme v2): true' signature.txt
+          grep -F 'certificate SHA-256 digest: 1939635716f2876b3219daeff8406264b6592a4b271938ed2a3468a25bb1bdcf' signature.txt
+          "${bt}aapt2" dump badging GGFreakingSpotify.apk > package.txt
+          grep -F "package: name='com.offlinemusic.offline_music' versionCode='63' versionName='3.15.2'" package.txt
+      - name: Attach just the APK and checksum and publish as a prerelease
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/releases"
+          id=$(gh api -X POST "$endpoint" -f tag_name="$TAG" -f target_commitish="$TARGET" -F draft=true -F prerelease=true -f make_latest=false -f name="GGFreakingSpotify for Android 3.15.2 (build 63) · Test release" -f body="Manual installation for testing. Download GGFreakingSpotify.apk and open it on Android. If upgrading, install over your existing app to keep its data. Creating new shared playlists is currently unavailable. This build will not be offered as an automatic update." --jq 'select(.draft==true and .prerelease==true) | .id')
+          [[ "$id" =~ ^[0-9]+$ ]]
+          mkdir checked
+          for file in GGFreakingSpotify.apk GGFreakingSpotify.apk.sha256; do
+            type=application/vnd.android.package-archive
+            if [[ $file == *.sha256 ]]; then type=text/plain; fi
+            asset=$(gh api -X POST "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$id/assets?name=$file" -H "Content-Type: $type" --input "$file" --jq 'select(.state=="uploaded") | .id')
+            [[ "$asset" =~ ^[0-9]+$ ]]
+            gh api -H 'Accept: application/octet-stream' "$endpoint/assets/$asset" > "checked/$file"
+            cmp "$file" "checked/$file"
+          done
+          gh api "$endpoint/$id" | jq -e --arg tag "$TAG" --arg sha "$SHA" '.draft and .prerelease and .tag_name==$tag and ([.assets[].name]|sort)==["GGFreakingSpotify.apk","GGFreakingSpotify.apk.sha256"] and any(.assets[]; .name=="GGFreakingSpotify.apk" and .digest==("sha256:"+$sha))'
+          gh api -X PATCH "$endpoint/$id" -F draft=false -F prerelease=true -f make_latest=false | jq -e 'select(.draft==false and .prerelease==true) | .html_url'
+          curl --fail --location --retry 3 --retry-all-errors --silent --show-error "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/GGFreakingSpotify.apk" -o checked/public.apk
+          echo "$SHA  checked/public.apk" | sha256sum --check -
